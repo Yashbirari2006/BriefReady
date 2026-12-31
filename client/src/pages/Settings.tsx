@@ -2,7 +2,6 @@
 import { useState } from "react";
 import {
   Settings2,
-  UserRound,
   Database,
   Bell,
   Info,

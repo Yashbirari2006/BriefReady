@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { ArrowLeft, ArrowRight, FileText, Info } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { createProject, updateProject } from "../services/projectService";
 
 function NewRequest() {
   const navigate = useNavigate();
@@ -12,14 +13,47 @@ function NewRequest() {
   const [projectName, setProjectName] = useState(previousData.projectName || "");
   const [clientName, setClientName] = useState(previousData.clientName || "");
   const [request, setRequest] = useState(previousData.request || "");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!request.trim()) return;
 
-    navigate("/analysis", {
-      state: { projectName, clientName, request },
-    });
+    if (!request.trim() || isSubmitting) return;
+
+    setIsSubmitting(true);
+    setError("");
+
+    try {
+      const projectData = {
+        projectName: projectName.trim(),
+        clientName: clientName.trim(),
+        originalRequest: request.trim(),
+      };
+
+      const response = previousData.projectId
+        ? await updateProject(previousData.projectId, projectData)
+        : await createProject(projectData);
+
+      const projectId = response.data.id;
+
+      navigate("/analysis", {
+        state: {
+          projectId,
+          projectName,
+          clientName,
+          request,
+        },
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to save the project. Please try again."
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -133,6 +167,12 @@ function NewRequest() {
             </div>
           </section>
 
+          {error && (
+            <p className="mt-4 border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+              {error}
+            </p>
+          )}
+
           <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
             <button
               type="button"
@@ -144,10 +184,10 @@ function NewRequest() {
 
             <button
               type="submit"
-              disabled={!request.trim()}
+              disabled={!request.trim() || isSubmitting}
               className="flex items-center justify-center gap-3 bg-lime px-6 py-3 text-sm font-semibold text-ink transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Continue to analysis
+              {isSubmitting ? "Saving project..." : "Continue to analysis"}
               <ArrowRight size={17} />
             </button>
           </div>

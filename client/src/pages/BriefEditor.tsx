@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   Save,
@@ -7,26 +7,65 @@ import {
   FileText,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  saveBrief,
+  getBriefByProject,
+} from "../services/briefService";
+import { getClarificationsByProject } from "../services/clarificationService";
+import { getRequirementsByProject } from "../services/requirementService";
+
+interface ClarificationDetail {
+  question: string;
+  category: string;
+  answer: string;
+  status: string;
+}
 
 function BriefEditor() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const savedBrief = location.state?.savedBrief;
-
   const {
+    projectId,
     projectName = "Untitled Project",
     clientName = "",
     request = "",
-    questions = [],
-    answers = {},
   } = location.state || {};
 
-  const clarificationDetails = questions.map((question: any) => ({
-    question: question.question,
-    category: question.category,
-    answer: answers[question.id]?.trim() || "",
-  }));
+  const savedBrief = location.state?.savedBrief;
+
+  const initialOverview =
+    `Project: ${projectName}\n\n` +
+    `Client: ${clientName || "Not specified"}\n\n` +
+    "Purpose: To be clarified from the original client request and confirmed requirements.";
+
+  const [overview, setOverview] = useState(
+    savedBrief?.overview || initialOverview
+  );
+  const [scope, setScope] = useState(
+    savedBrief?.scope || request
+  );
+  const [design, setDesign] = useState(
+    savedBrief?.design || "Design direction has not been confirmed."
+  );
+  const [functionality, setFunctionality] = useState(
+    savedBrief?.functionality ||
+      "Review the original request and confirmed clarification responses."
+  );
+  const [timeline, setTimeline] = useState(
+    savedBrief?.timeline || "Not confirmed."
+  );
+  const [budget, setBudget] = useState(
+    savedBrief?.budget || "Not specified."
+  );
+
+  const [clarificationDetails, setClarificationDetails] =
+    useState<ClarificationDetail[]>([]);
+
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const isUnresolvedAnswer = (answer: string) =>
     /not decided|not sure|don't know|do not know|undecided|not confirmed|haven't decided|not finalized|not finalised|yet/i.test(
@@ -34,75 +73,268 @@ function BriefEditor() {
     );
 
   const confirmedResponses = clarificationDetails.filter(
-    (item: any) => item.answer && !isUnresolvedAnswer(item.answer)
+    (item) =>
+      item.answer &&
+      item.status !== "UNRESOLVED" &&
+      item.status !== "PENDING" &&
+      !isUnresolvedAnswer(item.answer)
   );
 
   const unresolvedResponses = clarificationDetails.filter(
-    (item: any) => !item.answer || isUnresolvedAnswer(item.answer)
+    (item) =>
+      !item.answer ||
+      item.status === "UNRESOLVED" ||
+      item.status === "PENDING" ||
+      isUnresolvedAnswer(item.answer)
   );
 
-  const initialOverview =
-    `Project: ${projectName}\n\n` +
-    `Client: ${clientName || "Not specified"}\n\n` +
-    `Purpose: To be clarified from the original client request and confirmed requirements.`;
+  useEffect(() => {
+    let isActive = true;
 
-  const [overview, setOverview] = useState(
-    savedBrief?.overview || initialOverview
-  );
+    const loadProjectData = async () => {
+      if (!projectId) {
+        setError("Project ID is missing. Please return to the previous step.");
+        setLoading(false);
+        return;
+      }
 
-  const [scope, setScope] = useState(savedBrief?.scope || request);
+      try {
+        const [clarificationResponse, requirementResponse] =
+          await Promise.all([
+            getClarificationsByProject(projectId),
+            getRequirementsByProject(projectId),
+          ]);
 
-  const [design, setDesign] = useState(
-    savedBrief?.design || "Design direction has not been confirmed."
-  );
+        const clarifications = clarificationResponse.data || [];
+        const requirements = requirementResponse.data || [];
 
-  const [functionality, setFunctionality] = useState(
-    savedBrief?.functionality ||
-      "Review the original request and confirmed clarification responses."
-  );
+        const mappedDetails: ClarificationDetail[] =
+          clarifications.map((item) => {
+            const matchingRequirement = requirements.find(
+              (requirement) =>
+                requirement.sourceQuote === item.question ||
+                requirement.title === item.question
+            );
 
-  const [timeline, setTimeline] = useState(
-    savedBrief?.timeline || "Not confirmed."
-  );
+            const requirementAnswer =
+              matchingRequirement?.description || "";
 
-  const [budget, setBudget] = useState(
-    savedBrief?.budget || "Not specified."
-  );
+            const answer =
+              item.answer?.trim() ||
+              (/^(no answer provided yet|decision pending)/i.test(
+                requirementAnswer.trim()
+              )
+                ? ""
+                : requirementAnswer);
 
-  const [saved, setSaved] = useState(false);
+            return {
+              question: item.question,
+              category:
+                matchingRequirement?.category ||
+                "Project clarification",
+              answer,
+              status:
+                matchingRequirement?.status ||
+                item.status ||
+                "PENDING",
+            };
+          });
 
-  const handleSave = () => {
-    const brief = {
-      id: savedBrief?.id || Date.now(),
-      projectName,
-      clientName,
-      request,
-      overview,
-      scope,
-      design,
-      functionality,
-      timeline,
-      budget,
-      clarificationDetails,
-      status: "Draft",
-      updatedAt: new Date().toISOString(),
+        // Remove duplicate questions and prefer answers that are available.
+        const uniqueDetails = new Map<string, ClarificationDetail>();
+
+        mappedDetails.forEach((item) => {
+          const key = item.question.trim().toLowerCase();
+          const existing = uniqueDetails.get(key);
+
+          if (!existing || (!existing.answer && item.answer)) {
+            uniqueDetails.set(key, item);
+          }
+        });
+
+        let databaseDetails = Array.from(uniqueDetails.values());
+
+        // Fallback in case there are requirements but no clarification records.
+        if (databaseDetails.length === 0 && requirements.length > 0) {
+          const fallbackDetails = requirements.map((item) => ({
+            question: item.sourceQuote || item.title,
+            category: item.category,
+            answer: /^(no answer provided yet|decision pending)/i.test(
+              item.description.trim()
+            )
+              ? ""
+              : item.description,
+            status: item.status,
+          }));
+
+          databaseDetails = Array.from(
+            new Map(
+              fallbackDetails.map((item) => [
+                item.question.trim().toLowerCase(),
+                item,
+              ])
+            ).values()
+          );
+        }
+
+        if (!isActive) return;
+
+        setClarificationDetails(databaseDetails);
+
+        // Find answers using their clarification question.
+        const findAnswer = (keyword: string) =>
+          databaseDetails.find((item) =>
+            item.question.toLowerCase().includes(keyword)
+          )?.answer?.trim() || "";
+
+        const designAnswer = findAnswer("design");
+        const featuresAnswer = findAnswer("features");
+        const launchAnswer = findAnswer("launch date");
+        const budgetAnswer = findAnswer("budget");
+
+        // Use the saved draft when available. Otherwise, load it from PostgreSQL.
+        let existingBrief = savedBrief || null;
+
+        if (!existingBrief) {
+          try {
+            const briefResponse = await getBriefByProject(projectId);
+            existingBrief = JSON.parse(briefResponse.data.content);
+          } catch (err) {
+            if (
+              !(err instanceof Error) ||
+              !/404|not found/i.test(err.message)
+            ) {
+              throw err;
+            }
+          }
+        }
+
+        if (!isActive) return;
+
+        const getValueOrFallback = (
+          value: unknown,
+          fallback: string
+        ) =>
+          typeof value === "string" && value.trim()
+            ? value
+            : fallback;
+
+        const isDefaultValue = (
+          value: unknown,
+          defaults: string[]
+        ) =>
+          typeof value !== "string" ||
+          !value.trim() ||
+          defaults.includes(value.trim().toLowerCase());
+
+        setOverview(
+          getValueOrFallback(
+            existingBrief?.overview,
+            initialOverview
+          )
+        );
+
+        setScope(
+          getValueOrFallback(existingBrief?.scope, request)
+        );
+
+        setDesign(
+          isDefaultValue(existingBrief?.design, [
+            "design direction has not been confirmed.",
+          ])
+            ? designAnswer || "Design direction has not been confirmed."
+            : existingBrief.design
+        );
+
+        setFunctionality(
+          isDefaultValue(existingBrief?.functionality, [
+            "review the original request and confirmed clarification responses.",
+          ])
+            ? featuresAnswer ||
+                "Review the original request and confirmed clarification responses."
+            : existingBrief.functionality
+        );
+
+        // Always recover missing/default timeline and budget values from clarifications.
+        setTimeline(
+          isDefaultValue(existingBrief?.timeline, [
+            "not confirmed.",
+            "not specified.",
+          ])
+            ? launchAnswer || "Not confirmed."
+            : existingBrief.timeline
+        );
+
+        setBudget(
+          isDefaultValue(existingBrief?.budget, [
+            "not specified.",
+            "not confirmed.",
+          ])
+            ? budgetAnswer || "Not specified."
+            : existingBrief.budget
+        );
+      } catch (err) {
+        if (isActive) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Could not load project information."
+          );
+        }
+      } finally {
+        if (isActive) {
+          setLoading(false);
+        }
+      }
     };
 
-    const existingBriefs = JSON.parse(
-      localStorage.getItem("briefready_briefs") || "[]"
-    );
+    loadProjectData();
 
-    localStorage.setItem(
-      "briefready_briefs",
-      JSON.stringify([
-        ...existingBriefs.filter(
-          (item: any) => item.id !== brief.id
-        ),
-        brief,
-      ])
-    );
+    return () => {
+      isActive = false;
+    };
+  }, [projectId]);
 
-    setSaved(true);
+  const handleSave = async () => {
+    if (!projectId) {
+      setError(
+        "Project ID is missing. Please return to the previous step."
+      );
+      return;
+    }
+
+    try {
+      setSaving(true);
+      setError("");
+
+      const briefContent = JSON.stringify({
+        projectName,
+        clientName,
+        request,
+        overview,
+        scope,
+        design,
+        functionality,
+        timeline,
+        budget,
+        clarificationDetails,
+        confirmedResponses,
+        unresolvedResponses,
+        status: "Draft",
+      });
+
+      await saveBrief(projectId, briefContent);
+
+      setSaved(true);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save the brief."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const textareaClass =
@@ -115,7 +347,6 @@ function BriefEditor() {
     <div className="min-h-screen px-4 py-6 sm:px-6 md:px-10 md:py-9">
       <div className="mx-auto max-w-5xl">
 
-        {/* Header */}
         <div className="mb-7 flex flex-wrap items-center justify-between gap-3 sm:mb-8">
           <p className="font-mono text-[10px] sm:text-xs uppercase tracking-widest text-muted">
             STEP 05 / STRUCTURED BRIEF
@@ -135,7 +366,6 @@ function BriefEditor() {
           You control what goes into the final brief.
         </p>
 
-        {/* Project information */}
         <div className="mt-8 border border-border bg-white p-4 sm:p-6">
           <div className="flex items-center gap-2 text-muted">
             <FileText size={17} />
@@ -158,165 +388,184 @@ function BriefEditor() {
             <p className="mb-2 font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
               Original client request
             </p>
+
             <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted">
               {request || "No original request provided."}
             </p>
           </div>
         </div>
 
-        <div className="mt-8 space-y-5 sm:space-y-6">
+        {loading ? (
+          <p className="mt-8 text-sm text-muted">
+            Loading project information...
+          </p>
+        ) : (
+          <div className="mt-8 space-y-5 sm:space-y-6">
 
-          {/* 01 Overview */}
-          <section className={sectionClass}>
-            <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              01 / Project overview
-            </label>
-            <textarea
-              value={overview}
-              onChange={(e) => {
-                setOverview(e.target.value);
-                setSaved(false);
-              }}
-              rows={4}
-              className={textareaClass}
-            />
-          </section>
-
-          {/* 02 Scope */}
-          <section className={sectionClass}>
-            <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              02 / Scope and features
-            </label>
-            <textarea
-              value={scope}
-              onChange={(e) => {
-                setScope(e.target.value);
-                setSaved(false);
-              }}
-              rows={7}
-              className={textareaClass}
-            />
-          </section>
-
-          {/* 03 Design */}
-          <section className={sectionClass}>
-            <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              03 / Design direction
-            </label>
-            <textarea
-              value={design}
-              onChange={(e) => {
-                setDesign(e.target.value);
-                setSaved(false);
-              }}
-              rows={3}
-              className={textareaClass}
-            />
-          </section>
-
-          {/* 04 Functionality */}
-          <section className={sectionClass}>
-            <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              04 / Functional requirements
-            </label>
-            <textarea
-              value={functionality}
-              onChange={(e) => {
-                setFunctionality(e.target.value);
-                setSaved(false);
-              }}
-              rows={4}
-              className={textareaClass}
-            />
-          </section>
-
-          {/* 05 Confirmed responses */}
-          <section className={sectionClass}>
-            <h2 className="font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              05 / Confirmed clarification responses
-            </h2>
-
-            <div className="mt-4 space-y-4">
-              {confirmedResponses.map((item: any, index: number) => (
-                <div key={index} className="border-t border-border pt-3">
-                  <p className="break-words text-sm font-semibold leading-6">
-                    {item.question}
-                  </p>
-                  <p className="mt-1 break-words text-sm leading-6 text-muted">
-                    {item.answer}
-                  </p>
-                </div>
-              ))}
-
-              {confirmedResponses.length === 0 && (
-                <p className="text-sm text-muted">
-                  No confirmed clarification responses yet.
-                </p>
-              )}
-            </div>
-          </section>
-
-          {/* 06 Unresolved */}
-          <section className={sectionClass}>
-            <h2 className="font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-              06 / Open decisions and unresolved questions
-            </h2>
-
-            <div className="mt-4 space-y-4">
-              {unresolvedResponses.map((item: any, index: number) => (
-                <div key={index} className="border-t border-border pt-3">
-                  <p className="break-words text-sm font-semibold leading-6">
-                    {item.question}
-                  </p>
-                  <p className="mt-1 break-words text-sm leading-6 text-muted">
-                    {item.answer || "No answer provided yet."}
-                  </p>
-                </div>
-              ))}
-
-              {unresolvedResponses.length === 0 && (
-                <p className="text-sm text-muted">
-                  No unresolved clarification questions.
-                </p>
-              )}
-            </div>
-          </section>
-
-          {/* 07 Timeline and 08 Budget */}
-          <section className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <div className={sectionClass}>
+            <section className={sectionClass}>
               <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-                07 / Project timeline
+                01 / Project overview
               </label>
+
               <textarea
-                value={timeline}
+                value={overview}
                 onChange={(e) => {
-                  setTimeline(e.target.value);
+                  setOverview(e.target.value);
+                  setSaved(false);
+                }}
+                rows={4}
+                className={textareaClass}
+              />
+            </section>
+
+            <section className={sectionClass}>
+              <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                02 / Scope and features
+              </label>
+
+              <textarea
+                value={scope}
+                onChange={(e) => {
+                  setScope(e.target.value);
+                  setSaved(false);
+                }}
+                rows={7}
+                className={textareaClass}
+              />
+            </section>
+
+            <section className={sectionClass}>
+              <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                03 / Design direction
+              </label>
+
+              <textarea
+                value={design}
+                onChange={(e) => {
+                  setDesign(e.target.value);
                   setSaved(false);
                 }}
                 rows={3}
                 className={textareaClass}
               />
-            </div>
+            </section>
 
-            <div className={sectionClass}>
+            <section className={sectionClass}>
               <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
-                08 / Budget
+                04 / Functional requirements
               </label>
+
               <textarea
-                value={budget}
+                value={functionality}
                 onChange={(e) => {
-                  setBudget(e.target.value);
+                  setFunctionality(e.target.value);
                   setSaved(false);
                 }}
-                rows={3}
+                rows={4}
                 className={textareaClass}
               />
-            </div>
-          </section>
-        </div>
+            </section>
 
-        {/* Navigation */}
+            <section className={sectionClass}>
+              <h2 className="font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                05 / Confirmed clarification responses
+              </h2>
+
+              <div className="mt-4 space-y-4">
+                {confirmedResponses.map((item, index) => (
+                  <div
+                    key={`${item.question}-${index}`}
+                    className="border-t border-border pt-3"
+                  >
+                    <p className="break-words text-sm font-semibold leading-6">
+                      {item.question}
+                    </p>
+
+                    <p className="mt-1 break-words text-sm leading-6 text-muted">
+                      {item.answer}
+                    </p>
+                  </div>
+                ))}
+
+                {confirmedResponses.length === 0 && (
+                  <p className="text-sm text-muted">
+                    No confirmed clarification responses yet.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className={sectionClass}>
+              <h2 className="font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                06 / Open decisions and unresolved questions
+              </h2>
+
+              <div className="mt-4 space-y-4">
+                {unresolvedResponses.map((item, index) => (
+                  <div
+                    key={`${item.question}-${index}`}
+                    className="border-t border-border pt-3"
+                  >
+                    <p className="break-words text-sm font-semibold leading-6">
+                      {item.question}
+                    </p>
+
+                    <p className="mt-1 break-words text-sm leading-6 text-muted">
+                      {item.answer || "No answer provided yet."}
+                    </p>
+                  </div>
+                ))}
+
+                {unresolvedResponses.length === 0 && (
+                  <p className="text-sm text-muted">
+                    No unresolved clarification questions.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className={sectionClass}>
+                <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                  07 / Project timeline
+                </label>
+
+                <textarea
+                  value={timeline}
+                  onChange={(e) => {
+                    setTimeline(e.target.value);
+                    setSaved(false);
+                  }}
+                  rows={3}
+                  className={textareaClass}
+                />
+              </div>
+
+              <div className={sectionClass}>
+                <label className="mb-3 block font-mono text-[10px] sm:text-xs uppercase tracking-wider text-muted">
+                  08 / Budget
+                </label>
+
+                <textarea
+                  value={budget}
+                  onChange={(e) => {
+                    setBudget(e.target.value);
+                    setSaved(false);
+                  }}
+                  rows={3}
+                  className={textareaClass}
+                />
+              </div>
+            </section>
+          </div>
+        )}
+
+        {error && (
+          <p className="mt-5 text-sm text-red-600">
+            {error}
+          </p>
+        )}
+
         <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
           <button
             onClick={() =>
@@ -332,23 +581,24 @@ function BriefEditor() {
 
           <button
             onClick={handleSave}
-            className="flex items-center justify-center gap-2 bg-lime px-6 py-3 text-sm font-semibold text-ink hover:opacity-80"
+            disabled={saving || loading}
+            className="flex items-center justify-center gap-2 bg-lime px-6 py-3 text-sm font-semibold text-ink hover:opacity-80 disabled:opacity-50"
           >
             <Save size={16} />
-            Save draft
+            {saving ? "Saving..." : "Save draft"}
           </button>
         </div>
 
         {saved && (
           <div className="mt-5 flex items-center gap-2 border border-border bg-white p-4 text-sm text-green-700">
             <CheckCircle2 size={17} />
-            Draft saved successfully in this browser.
+            Draft saved successfully in PostgreSQL.
           </div>
         )}
 
         <p className="mt-5 text-xs leading-5 text-muted">
-          Frontend demonstration: drafts are stored in browser local storage.
-          AI-generated brief content and database integration are not connected yet.
+          Drafts are saved in the PostgreSQL database.
+          AI-generated brief content is not connected yet.
         </p>
 
       </div>

@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,6 +8,11 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  createClarification,
+  getClarificationsByProject,
+  saveClarificationAnswer,
+} from "../services/clarificationService";
 
 type Question = {
   id: number;
@@ -16,66 +21,166 @@ type Question = {
   relatedTo: string;
 };
 
+const questionTemplates = [
+  {
+    category: "Unclear" as const,
+    question: "What specific design style or visual direction do you prefer?",
+    relatedTo: "Modern and attractive design",
+  },
+  {
+    category: "Unclear" as const,
+    question: "Which features should be available to users?",
+    relatedTo: "Required website functionality",
+  },
+  {
+    category: "Missing" as const,
+    question: "Do you have a target budget for this project?",
+    relatedTo: "Project budget",
+  },
+  {
+    category: "Missing" as const,
+    question: "Do you have a preferred launch date?",
+    relatedTo: "Project timeline",
+  },
+];
+
 function Clarifications() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const projectName = location.state?.projectName || "Untitled Project";
-  const clientName = location.state?.clientName || "";
-  const request = location.state?.request || "";
+  const {
+    projectId,
+    projectName = "Untitled Project",
+    clientName = "",
+    request = "",
+  } = location.state || {};
 
-  const questions: Question[] = [
-    {
-      id: 1,
-      category: "Unclear",
-      question: "What specific design style or visual direction do you prefer?",
-      relatedTo: "Modern and attractive design",
-    },
-    {
-      id: 2,
-      category: "Unclear",
-      question: "Which features should be available to users?",
-      relatedTo: "Required website functionality",
-    },
-    {
-      id: 3,
-      category: "Missing",
-      question: "Do you have a target budget for this project?",
-      relatedTo: "Project budget",
-    },
-    {
-      id: 4,
-      category: "Missing",
-      question: "Do you have a preferred launch date?",
-      relatedTo: "Project timeline",
-    },
-  ];
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
-  const [answers, setAnswers] = useState<Record<number, string>>(
-    location.state?.answers || {}
-  );
+  useEffect(() => {
+    const loadQuestions = async () => {
+      if (!projectId) {
+        setError("Project ID not found. Please start with a new request.");
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const response = await getClarificationsByProject(projectId);
+
+        let savedQuestions = response.data;
+
+        // Create demonstration questions only if none exist.
+        if (savedQuestions.length === 0) {
+          const createdQuestions = [];
+
+          for (const template of questionTemplates) {
+            const result = await createClarification({
+              projectId,
+              question: template.question,
+            });
+
+            createdQuestions.push(result.data);
+          }
+
+          savedQuestions = createdQuestions;
+        }
+
+        const mappedQuestions: Question[] = savedQuestions.map((item) => {
+          const template = questionTemplates.find(
+            (question) => question.question === item.question
+          );
+
+          return {
+            id: item.id,
+            question: item.question,
+            category: template?.category || "Missing",
+            relatedTo: template?.relatedTo || "Project clarification",
+          };
+        });
+
+        const savedAnswers: Record<number, string> = {};
+
+        savedQuestions.forEach((item) => {
+          if (item.answer) {
+            savedAnswers[item.id] = item.answer;
+          }
+        });
+
+        setQuestions(mappedQuestions);
+        setAnswers(savedAnswers);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load clarification questions."
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadQuestions();
+  }, [projectId]);
 
   const answeredCount = Object.values(answers).filter(
     (answer) => answer.trim().length > 0
   ).length;
 
-  const handleContinue = () => {
-    navigate("/updated-requirements", {
-      state: {
-        projectName,
-        clientName,
-        request,
-        questions,
-        answers,
-      },
-    });
+  const handleContinue = async () => {
+    if (saving) return;
+
+    setSaving(true);
+    setError("");
+
+    try {
+      for (const item of questions) {
+        const answer = answers[item.id]?.trim();
+
+        if (answer) {
+          await saveClarificationAnswer(item.id, answer);
+        }
+      }
+
+      navigate("/updated-requirements", {
+        state: {
+          projectId,
+          projectName,
+          clientName,
+          request,
+          questions,
+          answers,
+        },
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to save clarification answers."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen p-6 sm:p-10">
+        <p className="text-sm text-muted">
+          Loading clarification questions...
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen px-4 py-6 sm:px-6 md:px-10 md:py-9">
       <div className="mx-auto max-w-5xl">
 
-        {/* Header */}
         <div className="mb-7 flex flex-wrap items-center justify-between gap-3 sm:mb-8">
           <div className="font-mono text-[10px] sm:text-xs uppercase tracking-widest text-muted">
             STEP 03 / CLARIFICATIONS
@@ -86,17 +191,17 @@ function Clarifications() {
           </div>
         </div>
 
-        {/* Progress */}
         <div className="mb-8 h-1 bg-border">
           <div
             className="h-full bg-lime transition-all"
             style={{
-              width: `${(answeredCount / questions.length) * 100}%`,
+              width: questions.length
+                ? `${(answeredCount / questions.length) * 100}%`
+                : "0%",
             }}
           />
         </div>
 
-        {/* Page heading */}
         <div className="mb-8">
           <h1 className="font-display text-3xl sm:text-4xl md:text-5xl text-ink">
             Ask before you assume.
@@ -108,7 +213,6 @@ function Clarifications() {
           </p>
         </div>
 
-        {/* Project information */}
         <div className="mb-7 border border-border bg-white p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2">
             <MessageSquareText size={17} />
@@ -138,7 +242,6 @@ function Clarifications() {
           </div>
         </div>
 
-        {/* Questions heading */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-2xl">
             Clarification questions
@@ -149,7 +252,6 @@ function Clarifications() {
           </span>
         </div>
 
-        {/* Question cards */}
         <div className="space-y-4">
           {questions.map((item, index) => (
             <div
@@ -196,19 +298,29 @@ function Clarifications() {
               {answers[item.id]?.trim() && (
                 <div className="mt-2 flex items-center gap-2 text-xs text-green-700">
                   <CheckCircle2 size={14} />
-                  Answer recorded locally
+                  Answer entered
                 </div>
               )}
             </div>
           ))}
         </div>
 
-        {/* Navigation */}
+        {error && (
+          <p className="mt-5 border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+            {error}
+          </p>
+        )}
+
         <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
           <button
             onClick={() =>
               navigate("/analysis", {
-                state: { projectName, clientName, request, answers },
+                state: {
+                  projectId,
+                  projectName,
+                  clientName,
+                  request,
+                },
               })
             }
             className="flex items-center justify-center gap-2 px-5 py-3 text-sm text-muted hover:text-ink"
@@ -219,19 +331,20 @@ function Clarifications() {
 
           <button
             onClick={handleContinue}
-            className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80"
+            disabled={saving || questions.length === 0}
+            className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80 disabled:opacity-50"
           >
-            Continue to requirements
+            {saving ? "Saving answers..." : "Continue to requirements"}
             <ArrowRight size={16} />
           </button>
         </div>
 
-        {/* Information */}
         <div className="mt-5 flex items-start gap-2 text-xs leading-5 text-muted">
           <CircleHelp size={15} className="mt-0.5 shrink-0" />
           <span>
             These are demonstration questions for frontend testing.
             Actual AI-generated questions will be connected later.
+            Questions and submitted answers are stored in PostgreSQL.
           </span>
         </div>
 

@@ -15,11 +15,11 @@ function Analysis() {
   const location = useLocation();
 
   const {
-    projectName = "",
-    clientName = "",
-    request = "",
-  } = location.state || {};
-
+  projectId,
+  projectName = "",
+  clientName = "",
+  request = "",
+} = location.state || {};
   if (!request) {
     return (
       <div className="min-h-screen p-5 sm:p-10">
@@ -198,7 +198,7 @@ function Analysis() {
         <button
           onClick={() =>
             navigate("/new-request", {
-              state: { projectName, clientName, request },
+              state: { projectId, projectName, clientName, request },
             })
           }
           className="px-5 py-3 text-sm text-muted hover:text-ink"
@@ -208,10 +208,10 @@ function Analysis() {
 
         <button
           onClick={() =>
-            navigate("/clarifications", {
-              state: { projectName, clientName, request },
-            })
-          }
+  navigate("/clarifications", {
+    state: { projectId, projectName, clientName, request },
+  })
+}
           className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80"
         >
           Continue to clarification questions

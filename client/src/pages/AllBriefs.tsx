@@ -8,9 +8,15 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { getProjects } from "../services/projectService";
+import {
+  getBriefByProject,
+  deleteBrief as deleteBriefFromDatabase,
+} from "../services/briefService";
 
 type Brief = {
   id: number;
+  projectId: number;
   projectName: string;
   clientName: string;
   request: string;
@@ -26,28 +32,93 @@ type Brief = {
 
 function AllBriefs() {
   const navigate = useNavigate();
-  const [briefs, setBriefs] = useState<Brief[]>([]);
 
-  const loadBriefs = () => {
-    const stored = JSON.parse(
-      localStorage.getItem("briefready_briefs") || "[]"
-    );
-    setBriefs(stored);
-  };
+  const [briefs, setBriefs] = useState<Brief[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useEffect(() => {
+    const loadBriefs = async () => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const projectsResponse = await getProjects();
+
+        const savedBriefs = await Promise.all(
+          projectsResponse.data.map(async (project) => {
+            try {
+              const response = await getBriefByProject(project.id);
+              const content = JSON.parse(response.data.content);
+
+              return {
+                id: response.data.id,
+                projectId: project.id,
+                projectName: content.projectName || project.projectName,
+                clientName: content.clientName || project.clientName,
+                request: content.request || project.originalRequest,
+                overview: content.overview || "",
+                scope: content.scope || "",
+                design: content.design || "",
+                functionality: content.functionality || "",
+                timeline: content.timeline || "",
+                budget: content.budget || "",
+                status: content.status || "Draft",
+                updatedAt: response.data.updatedAt,
+              } as Brief;
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        setBriefs(
+          savedBriefs.filter((brief): brief is Brief => brief !== null)
+        );
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load saved briefs."
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
+
     loadBriefs();
   }, []);
 
-  const deleteBrief = (id: number) => {
-    const updated = briefs.filter((brief) => brief.id !== id);
-    localStorage.setItem("briefready_briefs", JSON.stringify(updated));
-    setBriefs(updated);
+  const deleteBrief = async (id: number) => {
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this saved brief?"
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setDeletingId(id);
+      await deleteBriefFromDatabase(id);
+
+      setBriefs((previous) =>
+        previous.filter((brief) => brief.id !== id)
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to delete brief."
+      );
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const openBrief = (brief: Brief) => {
     navigate("/brief-editor", {
       state: {
+        projectId: brief.projectId,
         projectName: brief.projectName,
         clientName: brief.clientName,
         request: brief.request,
@@ -95,7 +166,17 @@ function AllBriefs() {
           </span>
         </div>
 
-        {briefs.length === 0 ? (
+        {loading ? (
+          <div className="mt-6 border border-border bg-white px-6 py-16 text-center">
+            <p className="text-sm text-muted">
+              Loading saved briefs from PostgreSQL...
+            </p>
+          </div>
+        ) : error ? (
+          <div className="mt-6 border border-red-200 bg-white px-6 py-10 text-center">
+            <p className="text-sm text-red-600">{error}</p>
+          </div>
+        ) : briefs.length === 0 ? (
           <div className="mt-6 border border-border bg-white px-6 py-16 text-center">
             <FileText size={30} className="mx-auto text-muted" />
 
@@ -157,8 +238,9 @@ function AllBriefs() {
 
                   <button
                     onClick={() => deleteBrief(brief.id)}
+                    disabled={deletingId === brief.id}
                     aria-label="Delete brief"
-                    className="p-2 text-muted hover:bg-red-50 hover:text-red-600"
+                    className="p-2 text-muted hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                   >
                     <Trash2 size={17} />
                   </button>
@@ -169,7 +251,7 @@ function AllBriefs() {
         )}
 
         <p className="mt-6 text-xs text-muted">
-          Saved briefs are stored locally in this browser for the current prototype.
+          Saved briefs are stored in your PostgreSQL database.
         </p>
 
       </div>

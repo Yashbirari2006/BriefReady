@@ -9,9 +9,12 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { getProjects } from "../services/projectService";
+import { getBriefByProject } from "../services/briefService";
 
 type Brief = {
   id: number;
+  projectId: number;
   projectName: string;
   clientName: string;
   request: string;
@@ -28,25 +31,59 @@ type Brief = {
 function Dashboard() {
   const navigate = useNavigate();
   const [briefs, setBriefs] = useState<Brief[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    const loadBriefs = () => {
+    const loadBriefs = async () => {
       try {
-        const stored = JSON.parse(
-          localStorage.getItem("briefready_briefs") || "[]"
+        setLoading(true);
+        setError("");
+
+        const projectsResponse = await getProjects();
+
+        const savedBriefs = await Promise.all(
+          projectsResponse.data.map(async (project) => {
+            try {
+              const response = await getBriefByProject(project.id);
+              const content = JSON.parse(response.data.content);
+
+              return {
+                id: response.data.id,
+                projectId: project.id,
+                projectName: content.projectName || project.projectName,
+                clientName: content.clientName || project.clientName,
+                request: content.request || project.originalRequest,
+                overview: content.overview || "",
+                scope: content.scope || "",
+                design: content.design || "",
+                functionality: content.functionality || "",
+                timeline: content.timeline || "",
+                budget: content.budget || "",
+                status: content.status || "Draft",
+                updatedAt: response.data.updatedAt,
+              } as Brief;
+            } catch {
+              return null;
+            }
+          })
         );
-        setBriefs(Array.isArray(stored) ? stored : []);
-      } catch {
-        setBriefs([]);
+
+        setBriefs(
+          savedBriefs.filter((brief): brief is Brief => brief !== null)
+        );
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load dashboard data."
+        );
+      } finally {
+        setLoading(false);
       }
     };
 
     loadBriefs();
-    window.addEventListener("focus", loadBriefs);
-
-    return () => {
-      window.removeEventListener("focus", loadBriefs);
-    };
   }, []);
 
   const isUnresolved = (value?: string) => {
@@ -87,6 +124,7 @@ function Dashboard() {
   const openBrief = (brief: Brief) => {
     navigate("/brief-editor", {
       state: {
+        projectId: brief.projectId,
         projectName: brief.projectName,
         clientName: brief.clientName,
         request: brief.request,
@@ -131,7 +169,9 @@ function Dashboard() {
             <span className="text-sm text-muted">Total briefs</span>
             <FileText size={18} className="text-muted" />
           </div>
-          <p className="mt-4 font-display text-4xl">{totalBriefs.toString().padStart(2, "0")}</p>
+          <p className="mt-4 font-display text-4xl">
+            {loading ? "--" : totalBriefs.toString().padStart(2, "0")}
+          </p>
           <p className="mt-2 text-xs text-muted">Saved project briefs</p>
         </div>
 
@@ -140,7 +180,9 @@ function Dashboard() {
             <span className="text-sm text-muted">Needs clarification</span>
             <AlertCircle size={18} className="text-muted" />
           </div>
-          <p className="mt-4 font-display text-4xl">{clarificationCount.toString().padStart(2, "0")}</p>
+          <p className="mt-4 font-display text-4xl">
+            {loading ? "--" : clarificationCount.toString().padStart(2, "0")}
+          </p>
           <p className="mt-2 text-xs text-muted">Briefs with unresolved details</p>
         </div>
 
@@ -149,7 +191,9 @@ function Dashboard() {
             <span className="text-sm text-muted">Ready for review</span>
             <CheckCircle2 size={18} className="text-muted" />
           </div>
-          <p className="mt-4 font-display text-4xl">{readyCount.toString().padStart(2, "0")}</p>
+          <p className="mt-4 font-display text-4xl">
+            {loading ? "--" : readyCount.toString().padStart(2, "0")}
+          </p>
           <p className="mt-2 text-xs text-muted">No unresolved brief fields</p>
         </div>
 
@@ -282,7 +326,15 @@ function Dashboard() {
 
         <div className="mt-5 border border-border bg-white">
 
-          {recentBriefs.length === 0 ? (
+          {loading ? (
+            <div className="px-5 py-12 text-center text-sm text-muted">
+              Loading saved briefs...
+            </div>
+          ) : error ? (
+            <div className="px-5 py-12 text-center text-sm text-red-600">
+              {error}
+            </div>
+          ) : recentBriefs.length === 0 ? (
             <div className="px-5 py-12 text-center">
               <FileText size={28} className="mx-auto text-muted" />
               <p className="mt-3 text-sm text-muted">
@@ -315,7 +367,9 @@ function Dashboard() {
                 </div>
 
                 <span className="pl-8 font-mono text-[10px] text-muted sm:pl-0">
-                  {needsClarification(brief) ? "Needs Clarification" : brief.status || "Draft"}
+                  {needsClarification(brief)
+                    ? "Needs Clarification"
+                    : brief.status || "Draft"}
                 </span>
               </button>
             ))
@@ -324,7 +378,7 @@ function Dashboard() {
         </div>
 
         <p className="mt-3 text-xs text-muted">
-          Showing your recently saved briefs from this browser.
+          Showing your recently saved briefs from PostgreSQL.
         </p>
       </section>
     </div>

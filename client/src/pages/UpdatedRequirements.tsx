@@ -1,18 +1,33 @@
 
-import { ArrowLeft, ArrowRight, CheckCircle2, CircleHelp } from "lucide-react";
+import { useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  CircleHelp,
+} from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  createRequirement,
+  getRequirementsByProject,
+  updateRequirement,
+} from "../services/requirementService";
 
 function UpdatedRequirements() {
   const navigate = useNavigate();
   const location = useLocation();
 
   const {
+    projectId,
     projectName = "Untitled Project",
     clientName = "",
     request = "",
     questions = [],
     answers = {},
   } = location.state || {};
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   const isUnresolvedAnswer = (value: string) => {
     return /not decided|not sure|don't know|do not know|undecided|not confirmed|haven't decided|not finalized|not finalised|yet/i.test(
@@ -29,6 +44,82 @@ function UpdatedRequirements() {
     const answer = answers[question.id]?.trim() || "";
     return !answer || isUnresolvedAnswer(answer);
   });
+
+  const handleCreateBrief = async () => {
+    if (!projectId) {
+      setError("Project ID is missing. Please return to the previous step.");
+      return;
+    }
+
+    try {
+      setSaving(true);
+      setError("");
+
+      const existingResponse = await getRequirementsByProject(projectId);
+      const existingRequirements = existingResponse.data;
+
+      // Remove duplicate clarification questions.
+      const uniqueQuestions = Array.from(
+        new Map(
+          questions.map((question: any) => [
+            question.question.trim().toLowerCase(),
+            question,
+          ])
+        ).values()
+      ) as any[];
+
+      for (const question of uniqueQuestions) {
+        const answer = answers[question.id]?.trim() || "";
+        const unresolved = !answer || isUnresolvedAnswer(answer);
+
+        const requirementData = {
+          title: question.question,
+          description: unresolved
+            ? answer
+              ? `Decision pending: ${answer}`
+              : "No answer provided yet."
+            : answer,
+          category: question.category || "Project clarification",
+          status: unresolved ? "UNRESOLVED" : "CONFIRMED",
+          sourceQuote: null,
+        };
+
+        const existing = existingRequirements.find(
+          (item) =>
+            item.title.trim().toLowerCase() ===
+            question.question.trim().toLowerCase()
+        );
+
+        if (existing) {
+          await updateRequirement(existing.id, requirementData);
+        } else {
+          await createRequirement({
+            projectId,
+            ...requirementData,
+          });
+        }
+      }
+
+      navigate("/brief-editor", {
+        state: {
+          projectId,
+          projectName,
+          clientName,
+          request,
+          questions,
+          answers,
+        },
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save requirements."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="min-h-screen px-4 py-6 sm:px-6 md:px-10 md:py-9">
@@ -47,7 +138,6 @@ function UpdatedRequirements() {
           Unanswered or undecided questions remain unresolved.
         </p>
 
-        {/* Project information */}
         <div className="mt-8 border border-border bg-white p-4 sm:p-6">
           <p className="font-mono text-xs uppercase tracking-wider text-muted">
             Current project
@@ -73,10 +163,8 @@ function UpdatedRequirements() {
           </div>
         </div>
 
-        {/* Response sections */}
         <div className="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2">
 
-          {/* Confirmed answers */}
           <section className="min-w-0 border border-border bg-white p-4 sm:p-5">
             <div className="flex items-center gap-2">
               <CheckCircle2 size={18} className="shrink-0 text-green-700" />
@@ -109,7 +197,6 @@ function UpdatedRequirements() {
             </div>
           </section>
 
-          {/* Unresolved answers */}
           <section className="min-w-0 border border-border bg-white p-4 sm:p-5">
             <div className="flex items-center gap-2">
               <CircleHelp size={18} className="shrink-0 text-amber-700" />
@@ -157,12 +244,22 @@ function UpdatedRequirements() {
           </section>
         </div>
 
-        {/* Navigation */}
+        {error && (
+          <p className="mt-5 text-sm text-red-600">{error}</p>
+        )}
+
         <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
           <button
             onClick={() =>
               navigate("/clarifications", {
-                state: { projectName, clientName, request, answers },
+                state: {
+                  projectId,
+                  projectName,
+                  clientName,
+                  request,
+                  questions,
+                  answers,
+                },
               })
             }
             className="flex items-center justify-center gap-2 px-5 py-3 text-sm text-muted hover:text-ink"
@@ -172,27 +269,18 @@ function UpdatedRequirements() {
           </button>
 
           <button
-            onClick={() =>
-              navigate("/brief-editor", {
-                state: {
-                  projectName,
-                  clientName,
-                  request,
-                  questions,
-                  answers,
-                },
-              })
-            }
-            className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80"
+            onClick={handleCreateBrief}
+            disabled={saving}
+            className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80 disabled:opacity-50"
           >
-            Create structured brief
-            <ArrowRight size={16} />
+            {saving ? "Saving requirements..." : "Create structured brief"}
+            {!saving && <ArrowRight size={16} />}
           </button>
         </div>
 
         <p className="mt-5 text-xs leading-5 text-muted">
-          Frontend demonstration: answers are passed between pages locally.
-          AI requirement updating is not connected yet.
+          Requirements are saved in PostgreSQL. AI-based requirement
+          interpretation is not connected yet.
         </p>
 
       </div>
