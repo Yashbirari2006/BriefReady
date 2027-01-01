@@ -378,7 +378,7 @@ function Dashboard() {
         </div>
 
         <p className="mt-3 text-xs text-muted">
-          Showing your recently saved briefs from PostgreSQL.
+          Here are your recently saved project briefs.
         </p>
       </section>
     </div>

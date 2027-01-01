@@ -169,7 +169,7 @@ function AllBriefs() {
         {loading ? (
           <div className="mt-6 border border-border bg-white px-6 py-16 text-center">
             <p className="text-sm text-muted">
-              Loading saved briefs from PostgreSQL...
+              Loading your saved briefs...
             </p>
           </div>
         ) : error ? (
@@ -251,7 +251,7 @@ function AllBriefs() {
         )}
 
         <p className="mt-6 text-xs text-muted">
-          Saved briefs are stored in your PostgreSQL database.
+          Your saved briefs are available here whenever you need them.
         </p>
 
       </div>

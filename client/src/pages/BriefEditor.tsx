@@ -600,13 +600,13 @@ const originalTimeline = originalTimelineMatch
         {saved && (
           <div className="mt-5 flex items-center gap-2 border border-border bg-white p-4 text-sm text-green-700">
             <CheckCircle2 size={17} />
-            Draft saved successfully in PostgreSQL.
+            Your project brief has been saved successfully.
           </div>
         )}
 
         <p className="mt-5 text-xs leading-5 text-muted">
-          Drafts are saved in the PostgreSQL database.
-          AI-generated brief content is not connected yet.
+          Your drafts are saved automatically when you choose Save Draft.
+          Review and customize your structured project brief before sharing it.
         </p>
 
       </div>

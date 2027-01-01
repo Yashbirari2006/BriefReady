@@ -268,7 +268,7 @@ function Analysis() {
           <div className="mt-6 flex items-center gap-3 border border-border bg-white p-6">
             <LoaderCircle size={20} className="animate-spin" />
             <p className="text-sm text-muted">
-              Gemini is analyzing your client's request...
+              AI is analyzing your project requirements...
             </p>
           </div>
         ) : (
