@@ -28,6 +28,6 @@ app.use("/api/clarifications", clarificationRoutes);
 app.use("/api/briefs", briefRoutes);
 app.use("/api/ai", aiRoutes);
 
-app.listen(PORT, () => {
+app.listen(Number(PORT), "0.0.0.0", () => {
   console.log(`BriefReady backend running on port ${PORT}`);
 });
