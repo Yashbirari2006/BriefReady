@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,13 +7,21 @@ import {
   CircleHelp,
   CheckCircle2,
   LoaderCircle,
+  Plus,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+
 import {
   generateClarifications,
+  getClarificationsByProject,
   saveClarificationAnswer,
   type Clarification,
 } from "../services/clarificationService";
+
+import {
+  getProjects,
+  type Project,
+} from "../services/projectService";
 
 type Question = {
   id: number;
@@ -23,61 +31,156 @@ type Question = {
   relatedTo: string;
 };
 
+// Hide test/demo projects and remove exact duplicate records.
+function getUniqueRealProjects(projectList: Project[]): Project[] {
+  const seen = new Set<string>();
+
+  return projectList.filter((project) => {
+    const name = project.projectName.trim();
+
+    if (/\b(test|demo|sample)\b/i.test(name)) {
+      return false;
+    }
+
+    const uniqueKey = name.toLowerCase();
+
+    if (seen.has(uniqueKey)) {
+      return false;
+    }
+
+    seen.add(uniqueKey);
+    return true;
+  });
+}
+
 function Clarifications() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const {
-    projectId,
-    projectName = "Untitled Project",
-    clientName = "",
-    request = "",
-  } = location.state || {};
+  const navigationState = location.state as
+    | {
+        projectId?: number;
+        projectName?: string;
+        clientName?: string;
+        request?: string;
+      }
+    | null;
+
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedProject, setSelectedProject] =
+    useState<Project | null>(null);
 
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Record<number, string>>({});
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
-  // Prevent duplicate API requests in React StrictMode.
-  const requestedProjectId = useRef<number | null>(null);
-
+  // Load saved projects and select the requested or latest project.
   useEffect(() => {
-    const loadQuestions = async () => {
-      if (!projectId) {
-        setError("Project ID not found. Please start with a new request.");
-        setLoading(false);
-        return;
-      }
+    let cancelled = false;
 
-      const numericProjectId = Number(projectId);
-
-      if (requestedProjectId.current === numericProjectId) {
-        return;
-      }
-
-      requestedProjectId.current = numericProjectId;
-
-      setLoading(true);
-      setError("");
-
+    const loadProjects = async () => {
       try {
-        const response = await generateClarifications(numericProjectId);
+        setLoading(true);
+        setError("");
 
-        const mappedQuestions: Question[] = response.data.map(
-  (item: Clarification) => ({
-    id: item.id,
-    requirementId: item.requirementId,
-    question: item.question,
-    category: item.category || "Missing",
-    relatedTo: item.relatedTo || "Project clarification",
-  })
-);
+        const response = await getProjects();
+
+        if (cancelled) return;
+
+        const savedProjects = getUniqueRealProjects(response.data);
+
+        setProjects(savedProjects);
+
+        if (savedProjects.length === 0) {
+          setSelectedProject(null);
+          setQuestions([]);
+          setAnswers({});
+          return;
+        }
+
+        const requestedId = Number(navigationState?.projectId);
+
+        const requestedProject = savedProjects.find(
+          (project) => project.id === requestedId
+        );
+
+        const latestProject = [...savedProjects].sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() -
+            new Date(a.createdAt).getTime()
+        )[0];
+
+        setSelectedProject(requestedProject || latestProject);
+      } catch (err) {
+        if (cancelled) return;
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load saved projects."
+        );
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    loadProjects();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [navigationState?.projectId, retryCount]);
+
+  // Load existing questions first. Generate only when none exist.
+  useEffect(() => {
+    if (!selectedProject) return;
+
+    let cancelled = false;
+
+    const loadQuestions = async () => {
+      try {
+        setLoading(true);
+        setError("");
+        setQuestions([]);
+        setAnswers({});
+
+        let clarificationData: Clarification[];
+
+        const existingResponse = await getClarificationsByProject(
+          selectedProject.id
+        );
+
+        if (existingResponse.data.length > 0) {
+          clarificationData = existingResponse.data;
+        } else {
+          const generatedResponse = await generateClarifications(
+            selectedProject.id
+          );
+
+          clarificationData = generatedResponse.data;
+        }
+
+        if (cancelled) return;
+
+        const mappedQuestions: Question[] = clarificationData.map(
+          (item) => ({
+            id: item.id,
+            requirementId: item.requirementId,
+            question: item.question,
+            category: item.category || "Missing",
+            relatedTo: item.relatedTo || "Project clarification",
+          })
+        );
 
         const savedAnswers: Record<number, string> = {};
 
-        response.data.forEach((item) => {
+        clarificationData.forEach((item) => {
           if (item.answer) {
             savedAnswers[item.id] = item.answer;
           }
@@ -86,28 +189,43 @@ function Clarifications() {
         setQuestions(mappedQuestions);
         setAnswers(savedAnswers);
       } catch (err) {
-        // Allow another attempt if the API request fails.
-        requestedProjectId.current = null;
+        if (cancelled) return;
 
         setError(
           err instanceof Error
             ? err.message
-            : "Unable to generate clarification questions."
+            : "Unable to load clarification questions."
         );
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     loadQuestions();
-  }, [projectId]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProject, retryCount]);
 
   const answeredCount = Object.values(answers).filter(
     (answer) => answer.trim().length > 0
   ).length;
 
+  const handleProjectChange = (projectId: string) => {
+    const project = projects.find(
+      (item) => item.id === Number(projectId)
+    );
+
+    if (project) {
+      setSelectedProject(project);
+    }
+  };
+
   const handleContinue = async () => {
-    if (saving) return;
+    if (saving || !selectedProject || questions.length === 0) return;
 
     setSaving(true);
     setError("");
@@ -123,10 +241,10 @@ function Clarifications() {
 
       navigate("/updated-requirements", {
         state: {
-          projectId,
-          projectName,
-          clientName,
-          request,
+          projectId: selectedProject.id,
+          projectName: selectedProject.projectName,
+          clientName: selectedProject.clientName,
+          request: selectedProject.originalRequest,
           questions,
           answers,
         },
@@ -142,13 +260,75 @@ function Clarifications() {
     }
   };
 
+  // No saved projects
+  if (!loading && !error && projects.length === 0) {
+    return (
+      <div className="min-h-screen px-4 py-8 sm:px-6 md:px-10 md:py-12">
+        <div className="mx-auto max-w-5xl">
+          <div className="mb-8 font-mono text-xs uppercase tracking-widest text-muted">
+            STEP 03 / CLARIFICATIONS
+          </div>
+
+          <div className="flex min-h-[55vh] flex-col items-center justify-center border border-border bg-white px-5 py-12 text-center sm:px-10">
+            <div className="mb-6 flex h-16 w-16 items-center justify-center bg-lime/20 text-ink">
+              <MessageSquareText size={30} strokeWidth={1.6} />
+            </div>
+
+            <h1 className="font-display text-3xl text-ink sm:text-4xl">
+              No projects available yet.
+            </h1>
+
+            <p className="mt-4 max-w-lg text-sm leading-7 text-muted">
+              Create a project and analyze the client's request.
+              Your clarification questions will appear here.
+            </p>
+
+            <button
+              onClick={() => navigate("/new-request")}
+              className="mt-8 flex items-center justify-center gap-2 bg-lime px-6 py-3 text-sm font-semibold text-ink transition-opacity hover:opacity-80"
+            >
+              <Plus size={18} />
+              Structure a new request
+              <ArrowRight size={16} />
+            </button>
+
+            <button
+              onClick={() => navigate("/")}
+              className="mt-4 flex items-center gap-2 px-4 py-2 text-sm text-muted transition-colors hover:text-ink"
+            >
+              <ArrowLeft size={16} />
+              Back to workspace
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen p-6 sm:p-10">
         <div className="flex items-center gap-3 text-sm text-muted">
           <LoaderCircle size={18} className="animate-spin" />
-          AI is preparing clarification questions based on your project requirements...
+          Loading your project and clarification questions...
         </div>
+      </div>
+    );
+  }
+
+  if (!selectedProject) {
+    return (
+      <div className="min-h-screen p-6 sm:p-10">
+        <p className="text-sm text-red-600">
+          {error || "Unable to select a project."}
+        </p>
+
+        <button
+          onClick={() => setRetryCount((count) => count + 1)}
+          className="mt-4 font-semibold underline"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -156,9 +336,8 @@ function Clarifications() {
   return (
     <div className="min-h-screen px-4 py-6 sm:px-6 md:px-10 md:py-9">
       <div className="mx-auto max-w-5xl">
-
         <div className="mb-7 flex flex-wrap items-center justify-between gap-3 sm:mb-8">
-          <div className="font-mono text-[10px] sm:text-xs uppercase tracking-widest text-muted">
+          <div className="font-mono text-[10px] uppercase tracking-widest text-muted sm:text-xs">
             STEP 03 / CLARIFICATIONS
           </div>
 
@@ -179,7 +358,7 @@ function Clarifications() {
         </div>
 
         <div className="mb-8">
-          <h1 className="font-display text-3xl sm:text-4xl md:text-5xl text-ink">
+          <h1 className="font-display text-3xl text-ink sm:text-4xl md:text-5xl">
             Ask before you assume.
           </h1>
 
@@ -189,21 +368,34 @@ function Clarifications() {
           </p>
         </div>
 
+        {/* Project selector */}
         <div className="mb-7 border border-border bg-white p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2">
             <MessageSquareText size={17} />
             <span className="font-mono text-xs uppercase tracking-wider text-muted">
-              Current project
+              Select project
             </span>
           </div>
 
-          <h2 className="font-display text-2xl break-words">
-            {projectName}
+          <select
+            value={selectedProject.id}
+            onChange={(e) => handleProjectChange(e.target.value)}
+            className="w-full border border-border bg-paper p-3 text-sm outline-none focus:border-ink"
+          >
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.projectName}
+              </option>
+            ))}
+          </select>
+
+          <h2 className="mt-5 break-words font-display text-2xl">
+            {selectedProject.projectName}
           </h2>
 
-          {clientName && (
+          {selectedProject.clientName && (
             <p className="mt-1 text-sm text-muted">
-              Client: {clientName}
+              Client: {selectedProject.clientName}
             </p>
           )}
 
@@ -213,7 +405,7 @@ function Clarifications() {
             </p>
 
             <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted">
-              {request || "No original request available."}
+              {selectedProject.originalRequest || "No original request available."}
             </p>
           </div>
         </div>
@@ -223,7 +415,7 @@ function Clarifications() {
             Clarification questions
           </h2>
 
-          <span className="font-mono text-[10px] sm:text-xs text-muted">
+          <span className="font-mono text-[10px] text-muted sm:text-xs">
             {questions.length} QUESTIONS
           </span>
         </div>
@@ -231,6 +423,7 @@ function Clarifications() {
         {questions.length === 0 ? (
           <div className="border border-border bg-white p-5 text-sm text-muted">
             No clarification questions were generated for this project.
+            Please return to analysis and try again if you expected questions.
           </div>
         ) : (
           <div className="space-y-4">
@@ -240,7 +433,7 @@ function Clarifications() {
                 className="min-w-0 border border-border bg-white p-4 sm:p-5"
               >
                 <div className="mb-4 flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] sm:text-xs text-muted">
+                  <span className="font-mono text-[10px] text-muted sm:text-xs">
                     QUESTION 0{index + 1}
                   </span>
 
@@ -288,9 +481,16 @@ function Clarifications() {
         )}
 
         {error && (
-          <p className="mt-5 border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+          <div className="mt-5 border border-red-300 bg-red-50 p-3 text-sm text-red-700">
             {error}
-          </p>
+
+            <button
+              onClick={() => setRetryCount((count) => count + 1)}
+              className="ml-2 font-semibold underline"
+            >
+              Retry
+            </button>
+          </div>
         )}
 
         <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
@@ -298,10 +498,10 @@ function Clarifications() {
             onClick={() =>
               navigate("/analysis", {
                 state: {
-                  projectId,
-                  projectName,
-                  clientName,
-                  request,
+                  projectId: selectedProject.id,
+                  projectName: selectedProject.projectName,
+                  clientName: selectedProject.clientName,
+                  request: selectedProject.originalRequest,
                 },
               })
             }
@@ -314,7 +514,7 @@ function Clarifications() {
           <button
             onClick={handleContinue}
             disabled={saving || questions.length === 0 || !!error}
-            className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80 disabled:opacity-50"
+            className="flex items-center justify-center gap-2 bg-lime px-5 py-3 text-sm font-semibold text-ink transition-opacity hover:opacity-80 disabled:opacity-50 sm:px-6"
           >
             {saving ? "Saving answers..." : "Continue to requirements"}
             <ArrowRight size={16} />
@@ -324,11 +524,11 @@ function Clarifications() {
         <div className="mt-5 flex items-start gap-2 text-xs leading-5 text-muted">
           <CircleHelp size={15} className="mt-0.5 shrink-0" />
           <span>
-            Clarification questions are created using AI based on unclear and missing
-            requirements. Your submitted answers are saved with your project.
+            Clarification questions are created using AI based on unclear and
+            missing requirements. Your submitted answers are saved with your
+            project.
           </span>
         </div>
-
       </div>
     </div>
   );
