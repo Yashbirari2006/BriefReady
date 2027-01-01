@@ -8,10 +8,17 @@ import {
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  createRequirement,
   getRequirementsByProject,
   updateRequirement,
 } from "../services/requirementService";
+
+type Question = {
+  id: number;
+  requirementId: number | null;
+  category: "Unclear" | "Missing";
+  question: string;
+  relatedTo: string;
+};
 
 function UpdatedRequirements() {
   const navigate = useNavigate();
@@ -35,12 +42,12 @@ function UpdatedRequirements() {
     );
   };
 
-  const answeredQuestions = questions.filter((question: any) => {
+  const answeredQuestions = questions.filter((question: Question) => {
     const answer = answers[question.id]?.trim() || "";
     return answer && !isUnresolvedAnswer(answer);
   });
 
-  const unresolvedQuestions = questions.filter((question: any) => {
+  const unresolvedQuestions = questions.filter((question: Question) => {
     const answer = answers[question.id]?.trim() || "";
     return !answer || isUnresolvedAnswer(answer);
   });
@@ -55,49 +62,68 @@ function UpdatedRequirements() {
       setSaving(true);
       setError("");
 
-      const existingResponse = await getRequirementsByProject(projectId);
+      const existingResponse = await getRequirementsByProject(
+        Number(projectId)
+      );
+
       const existingRequirements = existingResponse.data;
 
       // Remove duplicate clarification questions.
       const uniqueQuestions = Array.from(
         new Map(
-          questions.map((question: any) => [
-            question.question.trim().toLowerCase(),
+          (questions as Question[]).map((question) => [
+            question.id,
             question,
           ])
         ).values()
-      ) as any[];
+      );
 
       for (const question of uniqueQuestions) {
         const answer = answers[question.id]?.trim() || "";
-        const unresolved = !answer || isUnresolvedAnswer(answer);
 
-        const requirementData = {
-          title: question.question,
-          description: unresolved
-            ? answer
-              ? `Decision pending: ${answer}`
-              : "No answer provided yet."
-            : answer,
-          category: question.category || "Project clarification",
-          status: unresolved ? "UNRESOLVED" : "CONFIRMED",
-          sourceQuote: null,
-        };
+        // No answer means the original requirement remains unchanged.
+        if (!answer) {
+          continue;
+        }
+
+        // Every clarification must point to an original requirement.
+        if (question.requirementId === null) {
+          throw new Error(
+            `The question "${question.question}" is not linked to an original requirement.`
+          );
+        }
 
         const existing = existingRequirements.find(
-          (item) =>
-            item.title.trim().toLowerCase() ===
-            question.question.trim().toLowerCase()
+          (item) => item.id === question.requirementId
         );
 
-        if (existing) {
-          await updateRequirement(existing.id, requirementData);
-        } else {
-          await createRequirement({
-            projectId,
-            ...requirementData,
-          });
+        if (!existing) {
+          throw new Error(
+            `Original requirement not found for: ${question.question}`
+          );
         }
+
+        const unresolved = isUnresolvedAnswer(answer);
+
+        // Preserve the original description and status if the
+        // client has not made a final decision.
+        if (unresolved) {
+          continue;
+        }
+
+        // Update the original requirement instead of creating
+        // a new requirement from the clarification question.
+        const updatedDescription = existing.description
+          ? `${existing.description}\n\nClarification from client: ${answer}`
+          : `Clarification from client: ${answer}`;
+
+        await updateRequirement(existing.id, {
+          title: existing.title,
+          description: updatedDescription,
+          category: existing.category,
+          status: "CONFIRMED",
+          sourceQuote: existing.sourceQuote,
+        });
       }
 
       navigate("/brief-editor", {
@@ -114,7 +140,7 @@ function UpdatedRequirements() {
       setError(
         err instanceof Error
           ? err.message
-          : "Failed to save requirements."
+          : "Failed to update requirements."
       );
     } finally {
       setSaving(false);
@@ -174,17 +200,20 @@ function UpdatedRequirements() {
             </div>
 
             <p className="mt-2 text-sm text-muted">
-              {answeredQuestions.length} confirmed responses
+              {answeredQuestions.length} responses ready for updating
             </p>
 
             <div className="mt-5 space-y-5">
-              {answeredQuestions.map((item: any) => (
+              {answeredQuestions.map((item: Question) => (
                 <div key={item.id} className="border-t border-border pt-4">
                   <p className="break-words text-sm font-semibold leading-6">
                     {item.question}
                   </p>
                   <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-muted">
                     {answers[item.id]}
+                  </p>
+                  <p className="mt-2 text-xs text-muted">
+                    Updates: {item.relatedTo}
                   </p>
                 </div>
               ))}
@@ -210,7 +239,7 @@ function UpdatedRequirements() {
             </p>
 
             <div className="mt-5 space-y-4">
-              {unresolvedQuestions.map((item: any) => {
+              {unresolvedQuestions.map((item: Question) => {
                 const answer = answers[item.id]?.trim() || "";
 
                 return (
@@ -221,7 +250,7 @@ function UpdatedRequirements() {
 
                     {answer ? (
                       <p className="mt-2 text-xs leading-5 text-amber-700">
-                        Response received, but decision is still unresolved:
+                        Decision pending:
                         <span className="mt-1 block break-words text-muted">
                           {answer}
                         </span>
@@ -231,6 +260,10 @@ function UpdatedRequirements() {
                         {item.category} · No answer provided
                       </p>
                     )}
+
+                    <p className="mt-2 text-xs text-muted">
+                      Related to: {item.relatedTo}
+                    </p>
                   </div>
                 );
               })}
@@ -279,8 +312,8 @@ function UpdatedRequirements() {
         </div>
 
         <p className="mt-5 text-xs leading-5 text-muted">
-          Requirements are saved in PostgreSQL. AI-based requirement
-          interpretation is not connected yet.
+          Original requirements are updated using linked clarification
+          answers. Unresolved requirements retain their existing status.
         </p>
 
       </div>

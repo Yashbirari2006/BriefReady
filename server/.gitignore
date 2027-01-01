@@ -1,3 +1,13 @@
 node_modules/
 dist/
+
+# Environment secrets
 .env
+.env.*
+!.env.example
+
+# Local AI coding tool files
+.agents/
+.claude/
+.cursor/
+.devin/

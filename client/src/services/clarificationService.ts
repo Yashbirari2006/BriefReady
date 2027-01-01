@@ -10,6 +10,8 @@ export interface Clarification {
   status: string;
   createdAt: string;
   updatedAt: string;
+  category?: "Unclear" | "Missing";
+  relatedTo?: string;
 }
 
 interface ClarificationResponse {
@@ -21,6 +23,12 @@ interface ClarificationResponse {
 interface ClarificationsResponse {
   success: boolean;
   count: number;
+  data: Clarification[];
+}
+
+interface GeneratedClarificationsResponse {
+  success: boolean;
+  message: string;
   data: Clarification[];
 }
 
@@ -39,6 +47,13 @@ export const createClarification = async (
 export const getClarificationsByProject = async (projectId: number) => {
   return apiRequest<ClarificationsResponse>(
     `/clarifications/project/${projectId}`
+  );
+};
+
+export const generateClarifications = async (projectId: number) => {
+  return apiRequest<GeneratedClarificationsResponse>(
+    `/ai/clarifications/${projectId}`,
+    { method: "POST" }
   );
 };
 

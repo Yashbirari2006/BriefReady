@@ -190,6 +190,14 @@ function BriefEditor() {
         const designAnswer = findAnswer("design");
         const featuresAnswer = findAnswer("features");
         const launchAnswer = findAnswer("launch date");
+
+const originalTimelineMatch = request.match(
+  /\b(?:within|in)\s+(two|2|one|1|three|3|four|4|six|6|twelve|12)\s+(days?|weeks?|months?|years?)\b/i
+);
+
+const originalTimeline = originalTimelineMatch
+  ? `Within ${originalTimelineMatch[1]} ${originalTimelineMatch[2]}`
+  : "";
         const budgetAnswer = findAnswer("budget");
 
         // Use the saved draft when available. Otherwise, load it from PostgreSQL.
@@ -257,13 +265,13 @@ function BriefEditor() {
 
         // Always recover missing/default timeline and budget values from clarifications.
         setTimeline(
-          isDefaultValue(existingBrief?.timeline, [
-            "not confirmed.",
-            "not specified.",
-          ])
-            ? launchAnswer || "Not confirmed."
-            : existingBrief.timeline
-        );
+  isDefaultValue(existingBrief?.timeline, [
+    "not confirmed.",
+    "not specified.",
+  ])
+    ? launchAnswer || originalTimeline || "Not confirmed."
+    : existingBrief.timeline
+);
 
         setBudget(
           isDefaultValue(existingBrief?.budget, [

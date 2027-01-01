@@ -1,12 +1,16 @@
+
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+
 import healthRoutes from "./routes/health.routes.js";
 import databaseRoutes from "./routes/database.routes.js";
 import projectRoutes from "./routes/project.routes.js";
 import requirementRoutes from "./routes/requirement.routes.js";
 import clarificationRoutes from "./routes/clarification.routes.js";
 import briefRoutes from "./routes/brief.routes.js";
+import aiRoutes from "./routes/ai.routes.js";
+
 dotenv.config();
 
 const app = express();
@@ -22,6 +26,7 @@ app.use("/api/projects", projectRoutes);
 app.use("/api/requirements", requirementRoutes);
 app.use("/api/clarifications", clarificationRoutes);
 app.use("/api/briefs", briefRoutes);
+app.use("/api/ai", aiRoutes);
 
 app.listen(PORT, () => {
   console.log(`BriefReady backend running on port ${PORT}`);

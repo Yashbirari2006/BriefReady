@@ -1,48 +1,27 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   MessageSquareText,
   CircleHelp,
   CheckCircle2,
+  LoaderCircle,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  createClarification,
-  getClarificationsByProject,
+  generateClarifications,
   saveClarificationAnswer,
+  type Clarification,
 } from "../services/clarificationService";
 
 type Question = {
   id: number;
+  requirementId: number | null;
   category: "Unclear" | "Missing";
   question: string;
   relatedTo: string;
 };
-
-const questionTemplates = [
-  {
-    category: "Unclear" as const,
-    question: "What specific design style or visual direction do you prefer?",
-    relatedTo: "Modern and attractive design",
-  },
-  {
-    category: "Unclear" as const,
-    question: "Which features should be available to users?",
-    relatedTo: "Required website functionality",
-  },
-  {
-    category: "Missing" as const,
-    question: "Do you have a target budget for this project?",
-    relatedTo: "Project budget",
-  },
-  {
-    category: "Missing" as const,
-    question: "Do you have a preferred launch date?",
-    relatedTo: "Project timeline",
-  },
-];
 
 function Clarifications() {
   const navigate = useNavigate();
@@ -61,6 +40,9 @@ function Clarifications() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  // Prevent duplicate API requests in React StrictMode.
+  const requestedProjectId = useRef<number | null>(null);
+
   useEffect(() => {
     const loadQuestions = async () => {
       if (!projectId) {
@@ -69,43 +51,33 @@ function Clarifications() {
         return;
       }
 
+      const numericProjectId = Number(projectId);
+
+      if (requestedProjectId.current === numericProjectId) {
+        return;
+      }
+
+      requestedProjectId.current = numericProjectId;
+
+      setLoading(true);
+      setError("");
+
       try {
-        const response = await getClarificationsByProject(projectId);
+        const response = await generateClarifications(numericProjectId);
 
-        let savedQuestions = response.data;
-
-        // Create demonstration questions only if none exist.
-        if (savedQuestions.length === 0) {
-          const createdQuestions = [];
-
-          for (const template of questionTemplates) {
-            const result = await createClarification({
-              projectId,
-              question: template.question,
-            });
-
-            createdQuestions.push(result.data);
-          }
-
-          savedQuestions = createdQuestions;
-        }
-
-        const mappedQuestions: Question[] = savedQuestions.map((item) => {
-          const template = questionTemplates.find(
-            (question) => question.question === item.question
-          );
-
-          return {
-            id: item.id,
-            question: item.question,
-            category: template?.category || "Missing",
-            relatedTo: template?.relatedTo || "Project clarification",
-          };
-        });
+        const mappedQuestions: Question[] = response.data.map(
+  (item: Clarification) => ({
+    id: item.id,
+    requirementId: item.requirementId,
+    question: item.question,
+    category: item.category || "Missing",
+    relatedTo: item.relatedTo || "Project clarification",
+  })
+);
 
         const savedAnswers: Record<number, string> = {};
 
-        savedQuestions.forEach((item) => {
+        response.data.forEach((item) => {
           if (item.answer) {
             savedAnswers[item.id] = item.answer;
           }
@@ -114,10 +86,13 @@ function Clarifications() {
         setQuestions(mappedQuestions);
         setAnswers(savedAnswers);
       } catch (err) {
+        // Allow another attempt if the API request fails.
+        requestedProjectId.current = null;
+
         setError(
           err instanceof Error
             ? err.message
-            : "Unable to load clarification questions."
+            : "Unable to generate clarification questions."
         );
       } finally {
         setLoading(false);
@@ -170,9 +145,10 @@ function Clarifications() {
   if (loading) {
     return (
       <div className="min-h-screen p-6 sm:p-10">
-        <p className="text-sm text-muted">
-          Loading clarification questions...
-        </p>
+        <div className="flex items-center gap-3 text-sm text-muted">
+          <LoaderCircle size={18} className="animate-spin" />
+          Gemini is generating project-specific questions...
+        </div>
       </div>
     );
   }
@@ -252,58 +228,64 @@ function Clarifications() {
           </span>
         </div>
 
-        <div className="space-y-4">
-          {questions.map((item, index) => (
-            <div
-              key={item.id}
-              className="min-w-0 border border-border bg-white p-4 sm:p-5"
-            >
-              <div className="mb-4 flex items-center justify-between gap-2">
-                <span className="font-mono text-[10px] sm:text-xs text-muted">
-                  QUESTION 0{index + 1}
-                </span>
+        {questions.length === 0 ? (
+          <div className="border border-border bg-white p-5 text-sm text-muted">
+            No clarification questions were generated for this project.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {questions.map((item, index) => (
+              <div
+                key={item.id}
+                className="min-w-0 border border-border bg-white p-4 sm:p-5"
+              >
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] sm:text-xs text-muted">
+                    QUESTION 0{index + 1}
+                  </span>
 
-                <span
-                  className={`shrink-0 px-2 py-1 font-mono text-[10px] ${
-                    item.category === "Unclear"
-                      ? "bg-amber-50 text-amber-700"
-                      : "bg-zinc-100 text-zinc-600"
-                  }`}
-                >
-                  {item.category}
-                </span>
-              </div>
-
-              <h3 className="mb-2 text-base font-semibold leading-6 text-ink">
-                {item.question}
-              </h3>
-
-              <p className="mb-4 text-xs leading-5 text-muted">
-                Related to: {item.relatedTo}
-              </p>
-
-              <textarea
-                value={answers[item.id] || ""}
-                onChange={(e) =>
-                  setAnswers((previous) => ({
-                    ...previous,
-                    [item.id]: e.target.value,
-                  }))
-                }
-                placeholder="Enter client's answer or leave unanswered..."
-                rows={3}
-                className="block w-full min-w-0 resize-y border border-border bg-paper p-3 text-sm leading-6 outline-none transition-colors placeholder:text-muted/70 focus:border-ink"
-              />
-
-              {answers[item.id]?.trim() && (
-                <div className="mt-2 flex items-center gap-2 text-xs text-green-700">
-                  <CheckCircle2 size={14} />
-                  Answer entered
+                  <span
+                    className={`shrink-0 px-2 py-1 font-mono text-[10px] ${
+                      item.category === "Unclear"
+                        ? "bg-amber-50 text-amber-700"
+                        : "bg-zinc-100 text-zinc-600"
+                    }`}
+                  >
+                    {item.category}
+                  </span>
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
+
+                <h3 className="mb-2 text-base font-semibold leading-6 text-ink">
+                  {item.question}
+                </h3>
+
+                <p className="mb-4 text-xs leading-5 text-muted">
+                  Related to: {item.relatedTo}
+                </p>
+
+                <textarea
+                  value={answers[item.id] || ""}
+                  onChange={(e) =>
+                    setAnswers((previous) => ({
+                      ...previous,
+                      [item.id]: e.target.value,
+                    }))
+                  }
+                  placeholder="Enter client's answer or leave unanswered..."
+                  rows={3}
+                  className="block w-full min-w-0 resize-y border border-border bg-paper p-3 text-sm leading-6 outline-none transition-colors placeholder:text-muted/70 focus:border-ink"
+                />
+
+                {answers[item.id]?.trim() && (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-green-700">
+                    <CheckCircle2 size={14} />
+                    Answer entered
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         {error && (
           <p className="mt-5 border border-red-300 bg-red-50 p-3 text-sm text-red-700">
@@ -331,7 +313,7 @@ function Clarifications() {
 
           <button
             onClick={handleContinue}
-            disabled={saving || questions.length === 0}
+            disabled={saving || questions.length === 0 || !!error}
             className="flex items-center justify-center gap-2 bg-lime px-5 sm:px-6 py-3 text-sm font-semibold text-ink hover:opacity-80 disabled:opacity-50"
           >
             {saving ? "Saving answers..." : "Continue to requirements"}
@@ -342,9 +324,8 @@ function Clarifications() {
         <div className="mt-5 flex items-start gap-2 text-xs leading-5 text-muted">
           <CircleHelp size={15} className="mt-0.5 shrink-0" />
           <span>
-            These are demonstration questions for frontend testing.
-            Actual AI-generated questions will be connected later.
-            Questions and submitted answers are stored in PostgreSQL.
+            Questions are generated by Gemini using unclear and missing
+            requirements. Questions and submitted answers are stored in PostgreSQL.
           </span>
         </div>
 
